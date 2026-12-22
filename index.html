@@ -68,17 +68,9 @@
   .actions button{font:inherit;font-size:14px;font-weight:600;color:var(--rose-deep);background:rgba(255,255,255,.6);border:1px solid #f9c4dc;border-radius:99px;padding:9px 18px;cursor:pointer}
   .actions button:hover{background:#fff;border-color:var(--rose)}
   .empty{padding:2px 20px 2px;color:var(--muted);font-size:14px}
-  .status{display:inline-block;margin-top:10px;font:600 13px 'Nunito',sans-serif;color:var(--rose-deep);background:rgba(255,255,255,.7);border:1px solid var(--line);border-radius:99px;padding:5px 14px;cursor:pointer}
+  .status{display:inline-block;margin-top:10px;font:600 13px 'Nunito',sans-serif;color:var(--rose-deep);background:rgba(255,255,255,.7);border:1px solid var(--line);border-radius:99px;padding:5px 14px}
   .status i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#bfe3cf;margin-right:7px}
   .status.off i{background:#f5b8b8} .status.none i{background:#f7d6e1}
-  .share{background:var(--card);border:1px solid var(--line);border-radius:26px;box-shadow:var(--shadow);padding:18px;margin:6px 0 14px;font-size:15px}
-  .share[hidden]{display:none}
-  .share h3{font-family:'Cormorant Garamond',serif;font-size:22px;margin:0 0 6px}
-  .share p{margin:6px 0 12px;color:var(--muted);line-height:1.45}
-  .share .row{display:flex;gap:8px;margin:8px 0}
-  .share input{flex:1;min-width:0;font:inherit;font-size:15px;padding:10px 14px;border-radius:99px;border:1.5px solid #f9c9de;background:#fff7fb;color:var(--ink);outline:none}
-  .share button{font:inherit;font-size:14px;font-weight:600;border:0;border-radius:99px;padding:10px 16px;cursor:pointer;background:var(--rose-deep);color:#fff}
-  .share button.ghost{background:transparent;color:var(--rose-deep);border:1px solid #f7d3df}
   :focus-visible{outline:2px solid var(--rose-deep);outline-offset:2px}
   @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -88,9 +80,8 @@
   <header>
     <h1>Lista de Compras</h1>
     <div class="sub" id="date"></div>
-    <button class="status none" id="status" hidden><i></i><span></span></button>
+    <div class="status none" id="status" hidden><i></i><span></span></div>
   </header>
-  <div class="share" id="share" hidden></div>
   <div class="sticky">
     <div class="progress"><div class="bar"><i id="fill"></i></div><div class="count" id="count">0 / 0</div></div>
   </div>
@@ -126,6 +117,8 @@ const CATS = [
 ];
 // Endereço da API (Cloudflare Worker) que guarda a lista. Vazio = só neste aparelho.
 const DB_URL='https://lista-compras-api.riericksontorres.workers.dev';
+// Lista única do casal: todo aparelho que abrir este site vê a mesma lista.
+const LIST_CODE='Stscx5Ie0WUqBgRhopfIOc6r';
 const KEY='lista-compras-v2';
 const uid=()=>Math.random().toString(36).slice(2,9);
 const fresh=()=>({closed:{},items:[]});
@@ -187,17 +180,16 @@ $('#date').textContent=dt.charAt(0).toUpperCase()+dt.slice(1);
 // ---------- Sincronização (Firebase Realtime Database via REST) ----------
 const sync=(()=>{
   const on=!!DB_URL;
-  let code=(location.hash.match(/c=([A-Za-z0-9_-]{20,})/)||[])[1]||lsGet('lista-codigo')||'';
-  if(code) lsSet('lista-codigo',code);
+  const code=LIST_CODE;
   let Q=[]; try{Q=JSON.parse(lsGet('lista-fila'))||[]}catch(e){}
-  let state=on?(code?'ok':'none'):'hide', flushing=false, es=null, timer=null;
+  let state=on?'ok':'hide', flushing=false, es=null, timer=null;
   const saveQ=()=>lsSet('lista-fila',JSON.stringify(Q));
   const url=p=>`${DB_URL.replace(/\/$/,'')}/l/${code}${p}`;
   const body=i=>({c:i.c,n:i.n,on:!!i.on,t:i.t||0});
   function paint(){
     const b=$('#status'); if(!on){b.hidden=true;return}
     b.hidden=false; b.className='status '+(state==='ok'?'':state);
-    b.querySelector('span').textContent={ok:'Compartilhada e sincronizada',off:'Sem conexão — salvo neste aparelho',none:'Toque para compartilhar'}[state];
+    b.querySelector('span').textContent={ok:'Lista compartilhada · sincronizada',off:'Sem conexão — salvo neste aparelho',none:''}[state];
   }
   function enqueue(o){ if(!on||!code)return; Q.push(o);saveQ();flush() }
   async function flush(){
@@ -226,40 +218,15 @@ const sync=(()=>{
     es=setInterval(()=>{if(!document.hidden){flush();pull()}},4000);
   }
   function start(){ paint(); if(on&&code){listen();flush();pull()} }
-  function setCode(c){ code=c; lsSet('lista-codigo',c); if(es){clearInterval(es);es=null} state=on?'ok':'hide'; start() }
   addEventListener('online',()=>{flush();pull()});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){flush();pull()}});
   return {
-    on, get code(){return code}, start, setCode,
+    on, start,
     put:i=>enqueue({m:'PUT',p:'/items/'+i.id,b:body(i)}),
     del:id=>enqueue({m:'DELETE',p:'/items/'+id}),
     clear:()=>enqueue({m:'DELETE',p:'/items'}),
-    link:()=>`${location.origin}${location.pathname}#c=${code}`
   };
 })();
-
-// ---------- Painel de compartilhar ----------
-function showShare(){
-  const box=$('#share'); if(!box.hidden){box.hidden=true;return}
-  const code=sync.code;
-  if(!code){
-    box.innerHTML=`<h3>Compartilhar a lista</h3><p>Crie uma lista compartilhada e mande o link para sua esposa. Os dois veem as mesmas coisas em tempo real.</p>
-      <div class="row"><button id="mk">Criar lista compartilhada</button></div>
-      <p>Já tem um link ou código?</p><div class="row"><input id="cd" placeholder="Cole o link ou o código"><button id="join" class="ghost">Entrar</button></div>`;
-  }else{
-    box.innerHTML=`<h3>Lista compartilhada</h3><p>Mande este link para sua esposa abrir no celular dela. Se o app da tela inicial pedir, cole o código abaixo.</p>
-      <div class="row"><input id="ln" readonly value="${sync.link()}"><button id="cp">Copiar</button></div>
-      <div class="row"><input id="cc" readonly value="${code}"></div>
-      <p>Quem tiver o link entra na lista, então não compartilhe com estranhos.</p>`;
-  }
-  box.hidden=false;
-  const cp=(el,btn)=>{el.select();try{navigator.clipboard.writeText(el.value);btn.textContent='Copiado!'}catch(e){document.execCommand?.('copy')}};
-  $('#cp')&&($('#cp').onclick=()=>cp($('#ln'),$('#cp')));
-  $('#mk')&&($('#mk').onclick=()=>{const a=new Uint8Array(18);crypto.getRandomValues(a);
-    sync.setCode(btoa(String.fromCharCode(...a)).replace(/\+/g,'-').replace(/\//g,'_')); box.hidden=true; showShare()});
-  $('#join')&&($('#join').onclick=()=>{const m=$('#cd').value.match(/([A-Za-z0-9_-]{20,})\s*$/);if(m){sync.setCode(m[1]);box.hidden=true;showShare()}});
-}
-$('#status').onclick=showShare;
 
 if(window.claude?.hot?.ready) window.claude.hot.ready(d=>{if(d&&d.items)S=d;render()}); else render();
 sync.start();
