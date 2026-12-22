@@ -68,6 +68,17 @@
   .actions button{font:inherit;font-size:14px;font-weight:600;color:var(--rose-deep);background:rgba(255,255,255,.6);border:1px solid #f9c4dc;border-radius:99px;padding:9px 18px;cursor:pointer}
   .actions button:hover{background:#fff;border-color:var(--rose)}
   .empty{padding:2px 20px 2px;color:var(--muted);font-size:14px}
+  .status{display:inline-block;margin-top:10px;font:600 13px 'Nunito',sans-serif;color:var(--rose-deep);background:rgba(255,255,255,.7);border:1px solid var(--line);border-radius:99px;padding:5px 14px;cursor:pointer}
+  .status i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#bfe3cf;margin-right:7px}
+  .status.off i{background:#f5b8b8} .status.none i{background:#f7d6e1}
+  .share{background:var(--card);border:1px solid var(--line);border-radius:26px;box-shadow:var(--shadow);padding:18px;margin:6px 0 14px;font-size:15px}
+  .share[hidden]{display:none}
+  .share h3{font-family:'Cormorant Garamond',serif;font-size:22px;margin:0 0 6px}
+  .share p{margin:6px 0 12px;color:var(--muted);line-height:1.45}
+  .share .row{display:flex;gap:8px;margin:8px 0}
+  .share input{flex:1;min-width:0;font:inherit;font-size:15px;padding:10px 14px;border-radius:99px;border:1.5px solid #f9c9de;background:#fff7fb;color:var(--ink);outline:none}
+  .share button{font:inherit;font-size:14px;font-weight:600;border:0;border-radius:99px;padding:10px 16px;cursor:pointer;background:var(--rose-deep);color:#fff}
+  .share button.ghost{background:transparent;color:var(--rose-deep);border:1px solid #f7d3df}
   :focus-visible{outline:2px solid var(--rose-deep);outline-offset:2px}
   @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -77,7 +88,9 @@
   <header>
     <h1>Lista de Compras</h1>
     <div class="sub" id="date"></div>
+    <button class="status none" id="status" hidden><i></i><span></span></button>
   </header>
+  <div class="share" id="share" hidden></div>
   <div class="sticky">
     <div class="progress"><div class="bar"><i id="fill"></i></div><div class="count" id="count">0 / 0</div></div>
   </div>
@@ -111,12 +124,16 @@ const CATS = [
   {id:'lim',  n:'Limpeza', t:'#e2f6ee'},
   {id:'hig',  n:'Higiene pessoal', t:'#f1e4fb'},
 ];
+// Endereço da API (Cloudflare Worker) que guarda a lista. Vazio = só neste aparelho.
+const DB_URL='https://lista-compras-api.riericksontorres.workers.dev';
 const KEY='lista-compras-v2';
 const uid=()=>Math.random().toString(36).slice(2,9);
 const fresh=()=>({closed:{},items:[]});
 let S; try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
 if(!S||!S.items) S=fresh();
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){} window.claude?.hot?.snapshot?.(()=>S)};
+const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 
 const $=s=>document.querySelector(s);
 const esc=s=>s.replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
@@ -125,8 +142,9 @@ const CHEV='<svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
 
 function render(){
   const app=$('#app'); const active=document.activeElement?.dataset?.cat;
+  const typed={}; app.querySelectorAll('input[data-cat]').forEach(i=>{if(i.value)typed[i.dataset.cat]=i.value});
   app.innerHTML=CATS.map(c=>{
-    const its=S.items.filter(i=>i.c===c.id), d=its.filter(i=>i.on).length;
+    const its=S.items.filter(i=>i.c===c.id).sort((a,b)=>(a.t||0)-(b.t||0)), d=its.filter(i=>i.on).length;
     const closed=S.closed[c.id], all=its.length&&d===its.length;
     return `<section class="${closed?'closed':''} ${all?'allDone':''}" style="--tint:${c.t}">
       <div class="head" data-toggle="${c.id}"><div class="ico"><svg viewBox="0 0 24 24">${ICON[c.id]}</svg></div><h2>${c.n}</h2><small>${d}/${its.length}</small>${CHEV}</div>
@@ -139,14 +157,15 @@ function render(){
   $('#fill').style.width=(tot?done/tot*100:0)+'%';
   $('#count').textContent=`${done} / ${tot}`;
   $('#doneMsg').style.display=tot&&done===tot?'block':'none';
+  for(const k in typed){const el=app.querySelector(`input[data-cat="${k}"]`);if(el)el.value=typed[k]}
   if(active) app.querySelector(`input[data-cat="${active}"]`)?.focus();
 }
 
 $('#app').addEventListener('click',e=>{
   const del=e.target.closest('[data-del]');
-  if(del){S.items=S.items.filter(i=>i.id!==del.dataset.del);save();render();return}
+  if(del){const id=del.dataset.del;S.items=S.items.filter(i=>i.id!==id);save();render();sync.del(id);return}
   const li=e.target.closest('li[data-id]');
-  if(li){const it=S.items.find(i=>i.id===li.dataset.id);it.on=!it.on;save();render();return}
+  if(li){const it=S.items.find(i=>i.id===li.dataset.id);it.on=!it.on;save();render();sync.put(it);return}
   const h=e.target.closest('[data-toggle]');
   if(h){const k=h.dataset.toggle;S.closed[k]=!S.closed[k];save();render()}
 });
@@ -154,18 +173,96 @@ $('#app').addEventListener('submit',e=>{
   e.preventDefault();
   const f=e.target, inp=f.querySelector('input'), v=inp.value.trim();
   if(!v)return;
-  S.items.push({id:uid(),c:f.dataset.form,n:v.charAt(0).toUpperCase()+v.slice(1),on:false});
-  save();render();
+  const it={id:uid(),c:f.dataset.form,n:v.charAt(0).toUpperCase()+v.slice(1),on:false,t:Date.now()};
+  S.items.push(it);save();render();sync.put(it);
 });
-$('#uncheck').onclick=()=>{S.items.forEach(i=>i.on=false);save();render()};
-$('#clearDone').onclick=()=>{S.items=S.items.filter(i=>!i.on);save();render()};
-$('#reset').onclick=()=>{if($('#reset').dataset.sure){S=fresh();save();render();$('#reset').textContent='Limpar tudo';delete $('#reset').dataset.sure}
+$('#uncheck').onclick=()=>{S.items.forEach(i=>{if(i.on){i.on=false;sync.put(i)}});save();render()};
+$('#clearDone').onclick=()=>{S.items.filter(i=>i.on).forEach(i=>sync.del(i.id));S.items=S.items.filter(i=>!i.on);save();render()};
+$('#reset').onclick=()=>{if($('#reset').dataset.sure){S=fresh();save();render();sync.clear();$('#reset').textContent='Limpar tudo';delete $('#reset').dataset.sure}
   else{$('#reset').dataset.sure=1;$('#reset').textContent='Toque de novo para confirmar';setTimeout(()=>{$('#reset').textContent='Limpar tudo';delete $('#reset').dataset.sure},3000)}};
 
 const dt=new Date().toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long'});
 $('#date').textContent=dt.charAt(0).toUpperCase()+dt.slice(1);
 
+// ---------- Sincronização (Firebase Realtime Database via REST) ----------
+const sync=(()=>{
+  const on=!!DB_URL;
+  let code=(location.hash.match(/c=([A-Za-z0-9_-]{20,})/)||[])[1]||lsGet('lista-codigo')||'';
+  if(code) lsSet('lista-codigo',code);
+  let Q=[]; try{Q=JSON.parse(lsGet('lista-fila'))||[]}catch(e){}
+  let state=on?(code?'ok':'none'):'hide', flushing=false, es=null, timer=null;
+  const saveQ=()=>lsSet('lista-fila',JSON.stringify(Q));
+  const url=p=>`${DB_URL.replace(/\/$/,'')}/l/${code}${p}`;
+  const body=i=>({c:i.c,n:i.n,on:!!i.on,t:i.t||0});
+  function paint(){
+    const b=$('#status'); if(!on){b.hidden=true;return}
+    b.hidden=false; b.className='status '+(state==='ok'?'':state);
+    b.querySelector('span').textContent={ok:'Compartilhada e sincronizada',off:'Sem conexão — salvo neste aparelho',none:'Toque para compartilhar'}[state];
+  }
+  function enqueue(o){ if(!on||!code)return; Q.push(o);saveQ();flush() }
+  async function flush(){
+    if(!on||!code||flushing)return; flushing=true;
+    try{
+      while(Q.length){const o=Q[0];
+        const r=await fetch(url(o.p),{method:o.m,body:o.m==='PUT'?JSON.stringify(o.b):undefined});
+        if(!r.ok)throw new Error(r.status); Q.shift();saveQ()}
+      state='ok'; paint(); flushing=false; await pull();
+    }catch(e){state='off';paint();flushing=false}
+  }
+  async function pull(){
+    if(!on||!code||Q.length)return;
+    try{
+      const r=await fetch(url('/items')); if(!r.ok)throw new Error(r.status);
+      const remote=(await r.json()).map(v=>({id:v.id,c:v.c,n:v.n,on:!!v.on,t:v.t||0}));
+      if(!lsGet('lista-migrado-'+code)){
+        lsSet('lista-migrado-'+code,'1');
+        if(!remote.length&&S.items.length){S.items.forEach(i=>Q.push({m:'PUT',p:'/items/'+i.id,b:body(i)}));saveQ();flush();return}
+      }
+      S.items=remote; save(); render(); state='ok'; paint();
+    }catch(e){state='off';paint()}
+  }
+  function listen(){
+    if(!on||!code||es)return;
+    es=setInterval(()=>{if(!document.hidden){flush();pull()}},4000);
+  }
+  function start(){ paint(); if(on&&code){listen();flush();pull()} }
+  function setCode(c){ code=c; lsSet('lista-codigo',c); if(es){clearInterval(es);es=null} state=on?'ok':'hide'; start() }
+  addEventListener('online',()=>{flush();pull()});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){flush();pull()}});
+  return {
+    on, get code(){return code}, start, setCode,
+    put:i=>enqueue({m:'PUT',p:'/items/'+i.id,b:body(i)}),
+    del:id=>enqueue({m:'DELETE',p:'/items/'+id}),
+    clear:()=>enqueue({m:'DELETE',p:'/items'}),
+    link:()=>`${location.origin}${location.pathname}#c=${code}`
+  };
+})();
+
+// ---------- Painel de compartilhar ----------
+function showShare(){
+  const box=$('#share'); if(!box.hidden){box.hidden=true;return}
+  const code=sync.code;
+  if(!code){
+    box.innerHTML=`<h3>Compartilhar a lista</h3><p>Crie uma lista compartilhada e mande o link para sua esposa. Os dois veem as mesmas coisas em tempo real.</p>
+      <div class="row"><button id="mk">Criar lista compartilhada</button></div>
+      <p>Já tem um link ou código?</p><div class="row"><input id="cd" placeholder="Cole o link ou o código"><button id="join" class="ghost">Entrar</button></div>`;
+  }else{
+    box.innerHTML=`<h3>Lista compartilhada</h3><p>Mande este link para sua esposa abrir no celular dela. Se o app da tela inicial pedir, cole o código abaixo.</p>
+      <div class="row"><input id="ln" readonly value="${sync.link()}"><button id="cp">Copiar</button></div>
+      <div class="row"><input id="cc" readonly value="${code}"></div>
+      <p>Quem tiver o link entra na lista, então não compartilhe com estranhos.</p>`;
+  }
+  box.hidden=false;
+  const cp=(el,btn)=>{el.select();try{navigator.clipboard.writeText(el.value);btn.textContent='Copiado!'}catch(e){document.execCommand?.('copy')}};
+  $('#cp')&&($('#cp').onclick=()=>cp($('#ln'),$('#cp')));
+  $('#mk')&&($('#mk').onclick=()=>{const a=new Uint8Array(18);crypto.getRandomValues(a);
+    sync.setCode(btoa(String.fromCharCode(...a)).replace(/\+/g,'-').replace(/\//g,'_')); box.hidden=true; showShare()});
+  $('#join')&&($('#join').onclick=()=>{const m=$('#cd').value.match(/([A-Za-z0-9_-]{20,})\s*$/);if(m){sync.setCode(m[1]);box.hidden=true;showShare()}});
+}
+$('#status').onclick=showShare;
+
 if(window.claude?.hot?.ready) window.claude.hot.ready(d=>{if(d&&d.items)S=d;render()}); else render();
+sync.start();
 </script>
 </body>
 </html>

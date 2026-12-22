@@ -1,0 +1,8 @@
+name = "lista-compras-api"
+main = "index.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "lista-compras"
+database_id = "a705ec02-a925-4e48-b87f-8d03c39573ff"
